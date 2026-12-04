@@ -1,0 +1,35 @@
+#!/system/bin/sh
+# Использование: hz [toggle|60|max|status]
+LOW=60
+
+max=$(dumpsys display 2>/dev/null | grep -oE '(fps|renderFrameRate)=[0-9]+' | cut -d= -f2 | sort -n | tail -1)
+[ -f /data/adb/hz_max ] && max=$(cat /data/adb/hz_max)
+if [ -z "$max" ] || [ "$max" -lt "$LOW" ]; then
+  echo "Не удалось определить максимальную частоту."
+  echo "Создайте файл: echo 120 > /data/adb/hz_max"
+  exit 1
+fi
+
+cur=$(settings get system peak_refresh_rate 2>/dev/null)
+high=0
+case "$cur" in
+  null|Infinity|"") high=1 ;;
+  *) [ "${cur%.*}" -ge $((max - 1)) ] && high=1 ;;
+esac
+
+apply() {
+  t=$1
+  settings put system min_refresh_rate "$t.0"
+  settings put system peak_refresh_rate "$t.0"
+  settings put system user_refresh_rate "$t"   # Xiaomi/HyperOS
+  msg="Герцовка: $t Гц"
+  echo "$msg"
+  cmd notification post -t "Герцовка" hz_toggle "$msg" >/dev/null 2>&1
+}
+
+case "$1" in
+  60)     apply $LOW ;;
+  max)    apply $max ;;
+  status) [ $high = 1 ] && echo "$max Гц (макс.)" || echo "$LOW Гц" ;;
+  *)      [ $high = 1 ] && apply $LOW || apply $max ;;
+esac
