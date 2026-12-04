@@ -1,19 +1,54 @@
 name: build
 on: [push, workflow_dispatch]
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
-      - uses: gradle/actions/setup-gradle@v3
-        with: { gradle-version: 8.7 }
-      - run: gradle assembleDebug
-      - name: Pack module
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Pack Magisk module
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk module/system/app/HzTile/HzTile.apk
-          rm -f module/system/app/HzTile/.placeholder; chmod 755 module/system/bin/hz module/action.sh
-          cd module && zip -r ../hz_tile_module.zip .
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          cp "$apk" module/system/app/HzTile/HzTile.apk
+          rm -f module/system/app/HzTile/.placeholder
+          chmod 755 module/system/bin/hz module/action.sh module/service.sh
+          chmod 755 module/META-INF/com/google/android/update-binary
+          chmod 644 module/module.prop
+          (cd module && zip -X -r ../hz_tile_module.zip .)
+
+          # A valid module has module.prop and META-INF at the zip root.
+          unzip -l hz_tile_module.zip
+          unzip -p hz_tile_module.zip module.prop
+          unzip -p hz_tile_module.zip META-INF/com/google/android/updater-script | grep -qx '#MAGISK'
+          if unzip -l hz_tile_module.zip | grep -qE '(^| )module/'; then
+            echo "zip must have module files at root, not inside module/" >&2
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v4
-        with: { name: hz_tile_module, path: hz_tile_module.zip }
+        with:
+          name: hz_tile_module
+          path: hz_tile_module.zip
+          if-no-files-found: error
+
+      - name: Attach zip to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: hz_tile_module.zip

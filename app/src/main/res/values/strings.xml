@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Hz Tile</string>
     <string name="tile_label">Герцовка</string>
+    <string name="hz_value">%1$d Гц</string>
+    <string name="no_permission">Нет прав</string>
 </resources>

@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+hz_tile_module.zip
+module/system/app/HzTile/*.apk

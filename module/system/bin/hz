@@ -1,35 +1,142 @@
 #!/system/bin/sh
-# Использование: hz [toggle|60|max|status]
-LOW=60
+# Easy Hz Changer
+# Использование: hz [toggle|status|max|low|60|90|120]
 
-max=$(dumpsys display 2>/dev/null | grep -oE '(fps|renderFrameRate)=[0-9]+' | cut -d= -f2 | sort -n | tail -1)
-[ -f /data/adb/hz_max ] && max=$(cat /data/adb/hz_max)
-if [ -z "$max" ] || [ "$max" -lt "$LOW" ]; then
-  echo "Не удалось определить максимальную частоту."
-  echo "Создайте файл: echo 120 > /data/adb/hz_max"
+LOW_DEFAULT=60
+CONF_MAX=/data/adb/hz_max
+CONF_LOW=/data/adb/hz_low
+
+usage() {
+  echo "Использование: hz [toggle|status|max|low|<Гц>]"
+}
+
+# Округлить "119.99999" -> "120", "60.0" -> "60".
+# Нечисловое значение -> пустая строка и код возврата 1.
+round_hz() {
+  case "$1" in
+    '') return 1 ;;
+    *[!0-9.]*) return 1 ;;
+    *.*)
+      int=${1%%.*}
+      frac=${1#*.}
+      frac=${frac%%[!0-9]*}
+      [ -n "$frac" ] || frac=0
+      digit=${frac%"${frac#?}"}
+      [ -n "$digit" ] && [ "$digit" -ge 5 ] && int=$((int + 1))
+      echo "$int"
+      ;;
+    *) echo "$1" ;;
+  esac
+}
+
+detect_max() {
+  if [ -s "$CONF_MAX" ]; then
+    tr -d '[:space:]' < "$CONF_MAX"
+    return
+  fi
+
+  raw=$(dumpsys display 2>/dev/null \
+    | grep -oE '(renderFrameRate|fps)=[0-9]+(\.[0-9]+)?' \
+    | cut -d= -f2 | sort -n | tail -n 1)
+
+  if [ -z "$raw" ]; then
+    raw=$(dumpsys SurfaceFlinger 2>/dev/null \
+      | grep -oE 'fps=[0-9]+(\.[0-9]+)?' \
+      | cut -d= -f2 | sort -n | tail -n 1)
+  fi
+
+  [ -n "$raw" ] && round_hz "$raw"
+}
+
+low=$(cat "$CONF_LOW" 2>/dev/null | tr -d '[:space:]')
+low=$(round_hz "$low" 2>/dev/null) || low=$LOW_DEFAULT
+
+max=$(detect_max)
+max=$(round_hz "$max" 2>/dev/null)
+
+if [ -z "$max" ] || [ "$max" -lt 24 ] 2>/dev/null; then
+  echo "Не удалось определить максимальную частоту." >&2
+  echo "Задайте её вручную: echo 120 > $CONF_MAX" >&2
   exit 1
 fi
 
-cur=$(settings get system peak_refresh_rate 2>/dev/null)
+[ "$low" -ge 24 ] 2>/dev/null && [ "$low" -le "$max" ] 2>/dev/null \
+  || low=$LOW_DEFAULT
+
+raw_cur=$(settings get system peak_refresh_rate 2>/dev/null)
+[ "$raw_cur" = "null" ] && raw_cur=
+cur=$(round_hz "$raw_cur" 2>/dev/null)
+
+if [ -z "$cur" ]; then
+  raw_cur=$(settings get system min_refresh_rate 2>/dev/null)
+  [ "$raw_cur" = "null" ] && raw_cur=
+  cur=$(round_hz "$raw_cur" 2>/dev/null)
+fi
+
 high=0
-case "$cur" in
-  null|Infinity|"") high=1 ;;
-  *) [ "${cur%.*}" -ge $((max - 1)) ] && high=1 ;;
-esac
+if [ -z "$cur" ] || [ "$cur" -ge $((max - 1)) ] 2>/dev/null; then
+  high=1
+fi
 
 apply() {
-  t=$1
-  settings put system min_refresh_rate "$t.0"
-  settings put system peak_refresh_rate "$t.0"
-  settings put system user_refresh_rate "$t"   # Xiaomi/HyperOS
-  msg="Герцовка: $t Гц"
+  target=$1
+  ok=0
+  # Сначала peak, потом min: min не должен оказаться выше peak.
+  settings put system peak_refresh_rate "$target.0" >/dev/null 2>&1 && ok=1
+  settings put system min_refresh_rate "$target.0" >/dev/null 2>&1 && ok=1
+  # Xiaomi / HyperOS / MIUI
+  settings put system user_refresh_rate "$target" >/dev/null 2>&1
+
+  if [ $ok -eq 0 ]; then
+    echo "Ошибка: не удалось записать настройки (нужен root)." >&2
+    return 1
+  fi
+
+  msg="Герцовка: $target Гц"
   echo "$msg"
   cmd notification post -t "Герцовка" hz_toggle "$msg" >/dev/null 2>&1
 }
 
 case "$1" in
-  60)     apply $LOW ;;
-  max)    apply $max ;;
-  status) [ $high = 1 ] && echo "$max Гц (макс.)" || echo "$LOW Гц" ;;
-  *)      [ $high = 1 ] && apply $LOW || apply $max ;;
+  ''|toggle)
+    if [ $high = 1 ]; then apply "$low"; else apply "$max"; fi
+    ;;
+  status)
+    if [ -z "$cur" ]; then
+      state="неизвестно"
+    elif [ "$cur" -ge $((max - 1)) ] 2>/dev/null; then
+      state="максимальная"
+    elif [ "$cur" -le $((low + 1)) ] 2>/dev/null; then
+      state="минимальная"
+    else
+      state="фиксированная"
+    fi
+    echo "Максимум: $max Гц, минимум: $low Гц"
+    if [ -z "$cur" ]; then
+      echo "Сейчас: неизвестно"
+    else
+      echo "Сейчас: $cur Гц ($state)"
+    fi
+    ;;
+  max)
+    apply "$max"
+    ;;
+  low)
+    apply "$low"
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *[!0-9]*)
+    usage >&2
+    exit 2
+    ;;
+  *)
+    if [ "$1" -ge 24 ] 2>/dev/null && [ "$1" -le 500 ] 2>/dev/null; then
+      apply "$1"
+    else
+      usage >&2
+      exit 2
+    fi
+    ;;
 esac
